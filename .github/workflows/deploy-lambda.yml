@@ -1,0 +1,121 @@
+name: Deploy to AWS Lambda
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Login to ECR
+        id: ecr-login
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push image
+        env:
+          ECR_REGISTRY: ${{ steps.ecr-login.outputs.registry }}
+          ECR_REPO: atn-forecast
+          IMAGE_TAG: latest
+        run: |
+          docker build --platform linux/amd64 -t $ECR_REGISTRY/$ECR_REPO:$IMAGE_TAG .
+          docker push $ECR_REGISTRY/$ECR_REPO:$IMAGE_TAG
+          echo "image=$ECR_REGISTRY/$ECR_REPO:$IMAGE_TAG" >> $GITHUB_OUTPUT
+        id: build
+
+      - name: Deploy Lambda
+        env:
+          FUNCTION_NAME: atn-forecast
+          IMAGE_URI: ${{ steps.build.outputs.image }}
+          ROLE_ARN: arn:aws:iam::544213744227:role/snapshot-aws-dev-us-east-1-lambdaRole
+        run: |
+          # Check if function exists
+          if aws lambda get-function --function-name $FUNCTION_NAME > /dev/null 2>&1; then
+            echo "Updating existing Lambda..."
+            aws lambda update-function-code \
+              --function-name $FUNCTION_NAME \
+              --image-uri $IMAGE_URI > /dev/null
+
+            aws lambda wait function-updated --function-name $FUNCTION_NAME
+
+            aws lambda update-function-configuration \
+              --function-name $FUNCTION_NAME \
+              --timeout 900 \
+              --memory-size 3008 \
+              --environment "Variables={
+                STRAPI_BEARER_TOKEN=${{ secrets.STRAPI_BEARER_TOKEN }},
+                STRAPI_API_URL=https://strapi-snapshot-zrold.ondigitalocean.app/api,
+                STRAPI_GRAPHQL_URL=https://strapi-snapshot-zrold.ondigitalocean.app/graphql,
+                POSTGRES_HOST=db-postgresql-nyc3-96288-do-user-18368201-0.g.db.ondigitalocean.com,
+                POSTGRES_PORT=25060,
+                POSTGRES_DB=models,
+                POSTGRES_USER=doadmin,
+                POSTGRES_PASSWORD=${{ secrets.POSTGRES_PASSWORD }},
+                ENV=production
+              }" > /dev/null
+          else
+            echo "Creating new Lambda..."
+            aws lambda create-function \
+              --function-name $FUNCTION_NAME \
+              --package-type Image \
+              --code "ImageUri=$IMAGE_URI" \
+              --role $ROLE_ARN \
+              --timeout 900 \
+              --memory-size 3008 \
+              --environment "Variables={
+                STRAPI_BEARER_TOKEN=${{ secrets.STRAPI_BEARER_TOKEN }},
+                STRAPI_API_URL=https://strapi-snapshot-zrold.ondigitalocean.app/api,
+                STRAPI_GRAPHQL_URL=https://strapi-snapshot-zrold.ondigitalocean.app/graphql,
+                POSTGRES_HOST=db-postgresql-nyc3-96288-do-user-18368201-0.g.db.ondigitalocean.com,
+                POSTGRES_PORT=25060,
+                POSTGRES_DB=models,
+                POSTGRES_USER=doadmin,
+                POSTGRES_PASSWORD=${{ secrets.POSTGRES_PASSWORD }},
+                ENV=production
+              }" > /dev/null
+
+            aws lambda wait function-active --function-name $FUNCTION_NAME
+          fi
+
+      - name: Ensure Function URL
+        env:
+          FUNCTION_NAME: atn-forecast
+        run: |
+          EXISTING=$(aws lambda get-function-url-config \
+            --function-name $FUNCTION_NAME \
+            --query FunctionUrl --output text 2>/dev/null || echo "")
+
+          if [ -z "$EXISTING" ]; then
+            aws lambda create-function-url-config \
+              --function-name $FUNCTION_NAME \
+              --auth-type NONE > /dev/null
+
+            aws lambda add-permission \
+              --function-name $FUNCTION_NAME \
+              --statement-id AllowPublicAccess \
+              --action lambda:InvokeFunctionUrl \
+              --principal "*" \
+              --function-url-auth-type NONE > /dev/null
+
+            EXISTING=$(aws lambda get-function-url-config \
+              --function-name $FUNCTION_NAME \
+              --query FunctionUrl --output text)
+          fi
+
+          echo ""
+          echo "✅ Lambda deployed successfully"
+          echo "Function URL: $EXISTING"
+          echo ""
+          echo "Set in atn-agenda: PROPHET_URL=$EXISTING"

@@ -2,8 +2,11 @@ src/plots
 src/models
 .env
 /.env
+.env.lambda
 env
 .env/
 .venv/
 env/
 venv/
+lambda_deployment.zip
+lambda_build/
