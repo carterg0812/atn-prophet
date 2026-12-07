@@ -70,7 +70,10 @@ def fetch_data_from_strapi(ATN_ID):
             filters: { 
                 dealership: { documentId: { eq: $dealershipId } }, 
                 sales_type: { eq: "R" },
-                deal_date: { lte: $today }
+                deal_date: { lte: $today },
+                # Dead/voided deals (status D) never count on Snapshot's sales
+                # reports, so they must not train the forecast either.
+                or: [{ deal_status: { null: true } }, { deal_status: { ne: "D" } }]
             }
             sort: "createdAt"
         ) {

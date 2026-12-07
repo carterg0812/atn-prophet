@@ -71,12 +71,17 @@ def train_forecast_model(df, metric="total_deals"):
     print(f"📊 Data points: {num_days} | yearly_seasonality={yearly_seasonality} | weekly_seasonality={weekly_seasonality} | changepoint_prior_scale={changepoint_prior_scale} | seasonality_prior_scale={seasonality_prior_scale} | n_changepoints={n_changepoints}")
 
     # ✅ Train the Prophet model
+    # Prophet only places trend changepoints in the first 80% of history by
+    # default, so on two years of data the trend can't bend in the last ~5
+    # months: a store whose volume dropped recently keeps being projected at
+    # its old level. 0.9 lets the trend follow a recent shift without chasing noise.
     model = Prophet(
         yearly_seasonality=yearly_seasonality,
         weekly_seasonality=weekly_seasonality,
         changepoint_prior_scale=changepoint_prior_scale,
         seasonality_prior_scale=seasonality_prior_scale,
         n_changepoints=n_changepoints,
+        changepoint_range=0.9,
     )
     model.fit(df)
 
